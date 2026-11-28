@@ -35,10 +35,15 @@ static uint8_t handle_normal(scope_settings_t *s, scope_button_t button, button_
     }
     if (button == SCOPE_BUTTON_MODE && event == BUTTON_EVENT_LONG) {
         s->calibrating = true;
+        s->plan_view = false;  // calibration is done on the camera image
         return SCOPE_CHANGE_VIEW;
     }
     if (button == SCOPE_BUTTON_ADJUST && event == BUTTON_EVENT_SHORT) {
         s->declutter = !s->declutter;
+        return SCOPE_CHANGE_VIEW | SCOPE_CHANGE_PERSIST;
+    }
+    if (button == SCOPE_BUTTON_ADJUST && event == BUTTON_EVENT_LONG) {
+        s->plan_view = !s->plan_view;
         return SCOPE_CHANGE_VIEW | SCOPE_CHANGE_PERSIST;
     }
     return SCOPE_CHANGE_NONE;

@@ -15,6 +15,14 @@ typedef struct {
     uint32_t radar_hold_ms;
     uint32_t camera_hold_ms;
     uint32_t coast_ms;
+    // Keep a radar track's last-known position this long after coasting ends
+    // (0 disables). People behind cover often stop moving, and the LD2450
+    // only reports movers.
+    uint32_t memory_ms;
+    // Radar hits needed before a radar-only track is shown (multipath and
+    // wall reflections tend to produce single-frame ghosts). 0 or 1 = show
+    // immediately. A camera confirmation also confirms the track.
+    uint8_t confirm_hits;
 } target_tracker_config_t;
 
 typedef struct {

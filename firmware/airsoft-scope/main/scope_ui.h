@@ -18,6 +18,9 @@ void scope_ui_composite(
 // Used when no camera frame is available.
 void scope_ui_render_scope(const airsoft_overlay_t *overlay, const scope_hud_t *hud);
 
+// Render the top-down plan view of all tracks.
+void scope_ui_render_plan(const airsoft_track_frame_t *tracks, const scope_hud_t *hud);
+
 // Lock and return the last framebuffer sent to the panel (RGB565). The caller
 // must call scope_ui_panel_snapshot_release() after it finishes reading.
 bool scope_ui_panel_snapshot_acquire(const uint16_t **buf, int *w, int *h);

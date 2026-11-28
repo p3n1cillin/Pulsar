@@ -105,7 +105,8 @@ static void present(const uint16_t *land) {
     }
 
     // Portrait: transpose the ui_width x ui_height landscape image into the
-    // 240x320 panel buffer.
+    // 240x320 panel buffer (after the previous transfer out of it finished).
+    st7789_wait_idle();
     const int dw = st7789_panel_width();
     const int dh = st7789_panel_height();
     for (int dy = 0; dy < dh; ++dy) {
@@ -194,6 +195,9 @@ void scope_ui_composite(
     if (live_width == ui_width && live_height == ui_height &&
         xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(250)) == pdTRUE) {
         // Copy the camera frame (PSRAM) into the render buffer, draw blips, present.
+        // Wait for the previous frame's DMA so we never overwrite pixels that
+        // are still being clocked out to the panel.
+        st7789_wait_idle();
         memcpy(ui_fb, live_frame, (size_t)ui_width * (size_t)ui_height * sizeof(uint16_t));
         overlay_draw_contacts(
             ui_fb, ui_width, ui_height, overlay, (float)CONFIG_AIRSOFT_MAX_RANGE_M);
@@ -218,9 +222,24 @@ void scope_ui_render_scope(const airsoft_overlay_t *overlay, const scope_hud_t *
     if (xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
         return;
     }
+    st7789_wait_idle();
     draw_reticle(ui_fb, ui_width, ui_height);
+    overlay_draw_range_scale(ui_fb, ui_width, ui_height, (float)CONFIG_AIRSOFT_MAX_RANGE_M);
     overlay_draw_contacts(
         ui_fb, ui_width, ui_height, overlay, (float)CONFIG_AIRSOFT_MAX_RANGE_M);
+    overlay_draw_hud(ui_fb, ui_width, ui_height, hud);
+    present(ui_fb);
+    xSemaphoreGive(s_frame_lock);
+}
+
+void scope_ui_render_plan(const airsoft_track_frame_t *tracks, const scope_hud_t *hud) {
+    if (!ui_fb || xSemaphoreTake(s_frame_lock, pdMS_TO_TICKS(250)) != pdTRUE) {
+        return;
+    }
+    st7789_wait_idle();
+    overlay_draw_plan(ui_fb, ui_width, ui_height, tracks, (float)CONFIG_AIRSOFT_MAX_RANGE_M,
+                      (float)CONFIG_AIRSOFT_RADAR_HFOV_DEG * 0.5f,
+                      (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG);
     overlay_draw_hud(ui_fb, ui_width, ui_height, hud);
     present(ui_fb);
     xSemaphoreGive(s_frame_lock);
@@ -258,7 +277,8 @@ void scope_ui_serial_preview(const airsoft_overlay_t *overlay) {
             continue;
         }
         const uint8_t sources = overlay->blips[i].source_flags;
-        const char *source = (sources & AIRSOFT_TRACK_SOURCE_PREDICTED) ? "predicted"
+        const char *source = (sources & AIRSOFT_TRACK_SOURCE_MEMORY) ? "last-known"
+            : (sources & AIRSOFT_TRACK_SOURCE_PREDICTED) ? "predicted"
             : ((sources & AIRSOFT_TRACK_SOURCE_RADAR) &&
                (sources & AIRSOFT_TRACK_SOURCE_CAMERA)) ? "radar+camera"
             : (sources & AIRSOFT_TRACK_SOURCE_RADAR) ? "radar"

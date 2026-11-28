@@ -3,8 +3,30 @@
 A handheld "wall sense" scope for airsoft: an **HLK-LD2450** 24 GHz mmWave radar
 detects human-sized motion through light cover (drywall, plywood, foliage), and
 its targets are projected onto a live camera feed shown on a rear display. The
-operator sees the wall or doorway in front of them with **orange contact markers**
-where the radar thinks a person is — even when the camera can't see them.
+operator sees the wall or doorway in front of them with a **person-sized
+silhouette drawn where each player actually stands behind it**, even when the
+camera can't see them.
+
+![Operator display: one player behind the wall (orange), one who stopped 3 s ago (grey), one visible in the doorway (red)](docs/img/hud_camera.png)
+![Plan view: the same scene from above](docs/img/hud_plan.png)
+
+*Rendered on the host by the real firmware drawing code
+(`tools/hud_preview.py`).*
+
+| On screen | Meaning |
+|---|---|
+| Orange filled, dashed silhouette | Radar sees a player the camera can't: **behind cover** |
+| Red solid outline | Radar and camera agree: player in the open |
+| Cyan corners | Camera-only motion (no range) |
+| Grey dashed silhouette + `3S` | **Last-known position**: player stopped moving (the LD2450 only reports movers) |
+| `4.7M`, double chevron | Range; chevron = closing on you |
+| `2 BEHIND COVER` | Count of hidden players in view |
+
+Silhouettes are placed with real camera geometry: bearing sets x, and range
+plus the scope's height above the ground (menuconfig, default 150 cm, hold the
+scope level) set the size and where the feet land. Two radar hits are needed
+before a radar-only contact appears, which suppresses single-frame wall
+reflections.
 
 All processing stays on the ESP32-S3. The radar never talks to the display directly.
 
@@ -85,6 +107,11 @@ idf.py -p COM7 flash monitor
 | Min range | 120 cm | Ignores close self-clutter near the muzzle |
 | Camera mirror / flip | on / on | Match the camera orientation in your housing |
 | Radar link timeout | 1000 ms | Live mode shows **NO RADAR** when the LD2450 goes silent |
+| Scope height | 150 cm | Ground reference for silhouettes (≈100 cm kneeling) |
+| Confirm hits | 2 | Radar hits before a radar-only contact is drawn |
+| Last-known memory | 6000 ms | How long a stopped player's ghost stays up |
+| LD2450 setup | on | Logs firmware, sets multi-target, turns the module's Bluetooth off (once) |
+| Display SPI / frame period | 40 MHz / 66 ms | ~15 fps with the camera; use 20 MHz on long jumpers |
 | Housing buttons | on, GPIO 21 / 47 | Brightness, declutter, boresight calibration |
 | Battery monitor | off | GPIO 3 + divider; adds a battery gauge to the HUD |
 
@@ -93,7 +120,7 @@ idf.py -p COM7 flash monitor
 | Button | Short press | Long press |
 |---|---|---|
 | A (MODE) | Cycle brightness 15/40/70/100% | Enter boresight calibration / save and exit |
-| B (ADJUST) | Declutter: show radar-backed contacts only | In calibration: reset to the menuconfig default |
+| B (ADJUST) | Declutter: show radar-backed contacts only | Toggle camera view / top-down plan view; in calibration: reset to the menuconfig default |
 
 In calibration a dashed boresight line and `CAL +x.x` readout appear; A and B
 move the radar bearing by ∓0.5°. Brightness, declutter, and the boresight
@@ -153,13 +180,13 @@ battery-monitor, and authenticated-stream profile.
 ```text
 firmware/airsoft-scope/main/
   main.c            Boot, mode selection, render loop, radar-link watchdog
-  ld2450.c          LD2450 UART reader (timestamps frames)
+  ld2450.c          LD2450 UART reader + boot config (multi-target, BT off)
   ld2450_parser.c   Pure LD2450 byte-stream parser (host-tested)
   camera_motion.c   Grid motion detector -> bearing-only observations
   target_tracker.c  Radar/camera fusion into persistent tracks
   camera_model.h    Shared pinhole camera model (bearing <-> pixel)
-  radar_overlay.c   Track bearing/range -> screen projection, declutter
-  overlay_draw.c    Contact markers, 3x5 font, status HUD
+  radar_overlay.c   Track -> person silhouette at its true image position
+  overlay_draw.c    Silhouettes, labels, plan view, 3x5 font, status HUD
   scope_controls.c  Buttons, NVS settings, battery ADC
   scope_controls_logic.c  Button/calibration state machine (host-tested)
   button_input.c    Debounce + short/long press (host-tested)

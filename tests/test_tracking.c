@@ -42,6 +42,8 @@ static target_tracker_config_t test_config(void) {
         .radar_hold_ms = 500,
         .camera_hold_ms = 400,
         .coast_ms = 1600,
+        .memory_ms = 0,
+        .confirm_hits = 1,
     };
     return config;
 }
@@ -187,12 +189,113 @@ static void test_overlay_projection_and_reset(void) {
     radar_overlay_project(&tracks, 320, 240, 66.0f, 8.0f, NULL);
 }
 
+static void test_confirmation_suppresses_single_frame_ghosts(void) {
+    target_tracker_t tracker;
+    target_tracker_config_t config = test_config();
+    config.confirm_hits = 2;
+    target_tracker_init(&tracker, &config);
+
+    airsoft_track_frame_t output;
+    airsoft_radar_frame_t radar = radar_frame(1.0f, 5.0f, 1000000);
+    target_tracker_update(&tracker, &radar, NULL, 1000000, &output);
+    ASSERT_TRUE(output.count == 0);  // one hit: could be a wall reflection
+
+    radar = radar_frame(1.05f, 5.0f, 1100000);
+    target_tracker_update(&tracker, &radar, NULL, 1100000, &output);
+    ASSERT_TRUE(output.count == 1);
+
+    // A single radar hit that the camera also sees is shown immediately.
+    target_tracker_init(&tracker, &config);
+    radar = radar_frame(0.0f, 4.0f, 2000000);
+    airsoft_camera_frame_t camera = camera_frame(0.5f, 2000000);
+    target_tracker_update(&tracker, &radar, &camera, 2000000, &output);
+    ASSERT_TRUE(output.count == 1);
+}
+
+static void test_last_known_position_after_player_stops(void) {
+    target_tracker_t tracker;
+    target_tracker_config_t config = test_config();
+    config.memory_ms = 3000;
+    target_tracker_init(&tracker, &config);
+
+    // Player walks right at ~1.5 m/s behind cover, then stops: the LD2450
+    // reports movers only, so the frames simply stop arriving.
+    airsoft_track_frame_t output;
+    uint64_t t = 1000000;
+    for (int i = 0; i < 10; ++i, t += 100000) {
+        airsoft_radar_frame_t radar = radar_frame(-1.0f + 0.15f * (float)i, 4.0f, t);
+        target_tracker_update(&tracker, &radar, NULL, t, &output);
+    }
+    ASSERT_TRUE(output.count == 1);
+    const uint8_t id = output.tracks[0].id;
+    const float stop_x = output.tracks[0].x_m;
+    const uint64_t last_seen = t - 100000;
+
+    // Coasting: velocity decays, so the estimate settles close to where the
+    // player stopped instead of running on at walking pace.
+    for (uint64_t dt = 100000; dt <= 1500000; dt += 100000) {
+        target_tracker_update(&tracker, NULL, NULL, last_seen + dt, &output);  // ~10 fps
+    }
+    ASSERT_TRUE(output.count == 1);
+    ASSERT_TRUE(output.tracks[0].source_flags == AIRSOFT_TRACK_SOURCE_PREDICTED);
+    ASSERT_TRUE(output.tracks[0].x_m - stop_x < 1.2f);  // undamped would be ~2.2 m
+
+    // Past the coast window: frozen last-known position with its age.
+    target_tracker_update(&tracker, NULL, NULL, last_seen + 2000000, &output);
+    ASSERT_TRUE(output.count == 1);
+    ASSERT_TRUE(output.tracks[0].source_flags == AIRSOFT_TRACK_SOURCE_MEMORY);
+    ASSERT_TRUE(output.tracks[0].id == id);
+    const float frozen_x = output.tracks[0].x_m;
+    ASSERT_TRUE(output.tracks[0].unseen_ms >= 1999 && output.tracks[0].unseen_ms <= 2001);
+    target_tracker_update(&tracker, NULL, NULL, last_seen + 4000000, &output);
+    ASSERT_TRUE(output.count == 1);
+    ASSERT_NEAR(output.tracks[0].x_m, frozen_x, 0.0001f);
+
+    // The player moves again nearby: same ID, position snaps to the new fix
+    // with no velocity spike from the long gap.
+    airsoft_radar_frame_t radar = radar_frame(frozen_x + 0.4f, 4.1f, last_seen + 4100000);
+    target_tracker_update(&tracker, &radar, NULL, last_seen + 4100000, &output);
+    ASSERT_TRUE(output.count == 1);
+    ASSERT_TRUE(output.tracks[0].id == id);
+    ASSERT_TRUE(output.tracks[0].source_flags == AIRSOFT_TRACK_SOURCE_RADAR);
+    ASSERT_NEAR(output.tracks[0].x_m, frozen_x + 0.4f, 0.01f);
+    ASSERT_NEAR(output.tracks[0].velocity_x_mps, 0.0f, 0.001f);
+
+    // Memory expires coast + memory after the last observation.
+    target_tracker_init(&tracker, &config);
+    radar = radar_frame(0.0f, 4.0f, 1000000);
+    target_tracker_update(&tracker, &radar, NULL, 1000000, &output);
+    target_tracker_update(&tracker, NULL, NULL, 1000000 + 4500000, &output);
+    ASSERT_TRUE(output.count == 1);
+    target_tracker_update(&tracker, NULL, NULL, 1000000 + 4700000, &output);
+    ASSERT_TRUE(output.count == 0);
+}
+
+static void test_camera_only_tracks_get_no_memory(void) {
+    target_tracker_t tracker;
+    target_tracker_config_t config = test_config();
+    config.memory_ms = 5000;
+    target_tracker_init(&tracker, &config);
+    airsoft_track_frame_t output;
+    airsoft_camera_frame_t camera = camera_frame(3.0f, 1000000);
+    target_tracker_update(&tracker, NULL, &camera, 1000000, &output);
+    camera = camera_frame(3.0f, 1100000);
+    target_tracker_update(&tracker, NULL, &camera, 1100000, &output);
+    ASSERT_TRUE(output.count == 1);
+    // No range means no meaningful position to remember.
+    target_tracker_update(&tracker, NULL, NULL, 1100000 + 1700000, &output);
+    ASSERT_TRUE(output.count == 0);
+}
+
 int main(void) {
     test_radar_tracking_and_coasting();
     test_camera_confirmation_and_count_clamp();
     test_sensor_fusion_and_filtering();
     test_track_ids_do_not_collide_after_wrap();
     test_overlay_projection_and_reset();
+    test_confirmation_suppresses_single_frame_ghosts();
+    test_last_known_position_after_player_stops();
+    test_camera_only_tracks_get_no_memory();
     puts("tracking tests passed");
     return EXIT_SUCCESS;
 }

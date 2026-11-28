@@ -12,11 +12,16 @@ typedef enum {
     AIRSOFT_TRACK_SOURCE_RADAR = 1 << 0,
     AIRSOFT_TRACK_SOURCE_CAMERA = 1 << 1,
     AIRSOFT_TRACK_SOURCE_PREDICTED = 1 << 2,
+    // Lost long enough that motion prediction stopped: the player's
+    // last-known position, held so someone who stops moving behind cover
+    // does not simply vanish from the display.
+    AIRSOFT_TRACK_SOURCE_MEMORY = 1 << 3,
 } airsoft_track_source_t;
 
 typedef struct {
     float x_m;
     float y_m;
+    float speed_mps;   // LD2450 Doppler speed (sign as reported by the module)
     bool valid;
 } airsoft_target_t;
 
@@ -63,6 +68,7 @@ typedef struct {
     int16_t image_width;
     int16_t image_height;
     uint32_t age_ms;
+    uint32_t unseen_ms;      // time since the last radar or camera observation
     bool range_valid;
     bool valid;
 } airsoft_track_t;
@@ -75,16 +81,20 @@ typedef struct {
 
 typedef struct {
     int16_t x;
-    int16_t y;
+    int16_t y;               // marker point (chest height in perspective mode)
     int16_t box_width;
     int16_t box_height;
+    int16_t box_cy;          // vertical centre of the box / silhouette
     float range_m;
+    float closing_mps;       // > 0 when the contact is moving toward the scope
+    uint32_t unseen_ms;
     float bearing_deg;
     float confidence;
     uint8_t track_id;
     uint8_t source_flags;
     bool range_valid;
     bool offscreen;
+    bool perspective;        // box is a person silhouette at true camera geometry
     bool valid;
 } airsoft_overlay_blip_t;
 

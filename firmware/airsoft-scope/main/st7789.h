@@ -9,9 +9,13 @@
 // orientation is taken from CONFIG_AIRSOFT_DISPLAY_ROTATION.
 esp_err_t st7789_init(void);
 
-// Push a full panel-sized RGB565 framebuffer (st7789_panel_width x
-// st7789_panel_height) to the display.
+// Queue a full panel-sized RGB565 framebuffer (st7789_panel_width x
+// st7789_panel_height) for DMA to the display. Returns once queued; call
+// st7789_wait_idle() before modifying that buffer again.
 esp_err_t st7789_blit(const uint16_t *framebuffer);
+
+// Block until the last queued frame has been clocked out (no-op if none).
+void st7789_wait_idle(void);
 
 // True once st7789_init has succeeded.
 bool st7789_ready(void);

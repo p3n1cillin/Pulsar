@@ -46,7 +46,8 @@ static bool radar_link_lost(uint64_t last_frame_us, uint64_t now_us) {
 
 // Pull operator settings, push boresight changes into the tracker, and build
 // the HUD for this frame. Runs on the render task, which owns the tracker.
-static void prepare_frame_controls(uint64_t now_us, scope_hud_t *hud, bool *declutter) {
+static void prepare_frame_controls(uint64_t now_us, scope_hud_t *hud, bool *declutter,
+                                   bool *plan_view) {
     static int16_t applied_boresight_decideg = INT16_MIN;
     scope_controls_status_t status;
     scope_controls_get(&status);
@@ -63,9 +64,11 @@ static void prepare_frame_controls(uint64_t now_us, scope_hud_t *hud, bool *decl
         .declutter = status.settings.declutter,
         .battery_valid = status.battery_valid,
         .battery_percent = status.battery_percent,
+        .plan_view = status.settings.plan_view && !status.settings.calibrating,
     };
     // Calibration needs every contact visible; declutter only applies outside it.
     *declutter = status.settings.declutter && !status.settings.calibrating;
+    *plan_view = hud->plan_view;
 }
 
 static void on_radar_frame(const airsoft_radar_frame_t *frame, void *context) {
@@ -89,9 +92,23 @@ static void copy_latest_frame(airsoft_radar_frame_t *dest) {
     }
 }
 
+// Declutter for the plan view: same rule as radar_overlay_declutter.
+static void declutter_tracks(airsoft_track_frame_t *tracks) {
+    uint8_t kept = 0;
+    for (uint8_t i = 0; i < tracks->count; ++i) {
+        const uint8_t flags = tracks->tracks[i].source_flags;
+        const bool radar = (flags & AIRSOFT_TRACK_SOURCE_RADAR) != 0;
+        if (tracks->tracks[i].valid && radar) {
+            tracks->tracks[kept++] = tracks->tracks[i];
+        }
+    }
+    tracks->count = kept;
+}
+
 static void render_task(void *arg) {
     (void)arg;
-    const TickType_t frame_delay = scope_camera_ready() ? pdMS_TO_TICKS(100) : pdMS_TO_TICKS(250);
+    const TickType_t frame_delay = pdMS_TO_TICKS(
+        scope_camera_ready() ? CONFIG_AIRSOFT_FRAME_PERIOD_MS : 100);
     TickType_t last_wake = xTaskGetTickCount();
 
     while (true) {
@@ -111,56 +128,55 @@ static void render_task(void *arg) {
         }
         scope_hud_t hud;
         bool declutter = false;
-        prepare_frame_controls(now_us, &hud, &declutter);
+        bool plan_view = false;
+        prepare_frame_controls(now_us, &hud, &declutter, &plan_view);
 
         int width = CONFIG_AIRSOFT_DISPLAY_WIDTH;
         int height = CONFIG_AIRSOFT_DISPLAY_HEIGHT;
         uint16_t *live_pixels = NULL;
+        const bool have_camera = scope_camera_grab_rgb565(&live_pixels, &width, &height);
 
-        if (scope_camera_grab_rgb565(&live_pixels, &width, &height)) {
+        if (have_camera) {
             camera_motion_process(
-                &camera_motion,
-                live_pixels,
-                width,
-                height,
-                (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG,
-                now_us,
-                &camera_frame);
-            target_tracker_update(
-                &player_tracker,
-                radar_is_new ? &frame : NULL,
-                &camera_frame,
-                now_us,
-                &tracks);
+                &camera_motion, live_pixels, width, height,
+                (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG, now_us, &camera_frame);
+        }
+        target_tracker_update(
+            &player_tracker,
+            radar_is_new ? &frame : NULL,
+            have_camera ? &camera_frame : NULL,
+            now_us,
+            &tracks);
+
+        if (have_camera) {
+            // Radar contacts become person silhouettes at their true spot in
+            // the image, so a player behind a wall is drawn where they stand.
+            radar_overlay_project_camera(
+                &tracks, width, height, (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG,
+                (float)CONFIG_AIRSOFT_CAMERA_HEIGHT_CM / 100.0f, &overlay);
+            hud.hidden_count = radar_overlay_count_hidden(&overlay);
+        } else {
             radar_overlay_project(
-                &tracks,
-                width,
-                height,
-                (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG,
-                (float)CONFIG_AIRSOFT_MAX_RANGE_M,
+                &tracks, CONFIG_AIRSOFT_DISPLAY_WIDTH, CONFIG_AIRSOFT_DISPLAY_HEIGHT,
+                (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG, (float)CONFIG_AIRSOFT_MAX_RANGE_M,
                 &overlay);
-            if (declutter) {
-                radar_overlay_declutter(&overlay);
+        }
+        if (declutter) {
+            radar_overlay_declutter(&overlay);
+        }
+
+        if (plan_view) {
+            if (have_camera) {
+                scope_camera_release();  // motion was already extracted
             }
+            if (declutter) {
+                declutter_tracks(&tracks);
+            }
+            scope_ui_render_plan(&tracks, &hud);
+        } else if (have_camera) {
             scope_ui_composite(&overlay, &hud, live_pixels, width, height);
             scope_camera_release();
         } else {
-            target_tracker_update(
-                &player_tracker,
-                radar_is_new ? &frame : NULL,
-                NULL,
-                now_us,
-                &tracks);
-            radar_overlay_project(
-                &tracks,
-                CONFIG_AIRSOFT_DISPLAY_WIDTH,
-                CONFIG_AIRSOFT_DISPLAY_HEIGHT,
-                (float)CONFIG_AIRSOFT_CAMERA_HFOV_DEG,
-                (float)CONFIG_AIRSOFT_MAX_RANGE_M,
-                &overlay);
-            if (declutter) {
-                radar_overlay_declutter(&overlay);
-            }
             scope_ui_render_scope(&overlay, &hud);
         }
 
@@ -201,6 +217,8 @@ void app_main(void) {
         .radar_hold_ms = CONFIG_AIRSOFT_TRACK_RADAR_HOLD_MS,
         .camera_hold_ms = CONFIG_AIRSOFT_TRACK_CAMERA_HOLD_MS,
         .coast_ms = CONFIG_AIRSOFT_TRACK_COAST_MS,
+        .memory_ms = CONFIG_AIRSOFT_TRACK_MEMORY_MS,
+        .confirm_hits = CONFIG_AIRSOFT_TRACK_CONFIRM_HITS,
     };
     target_tracker_init(&player_tracker, &tracker_config);
 

@@ -31,6 +31,7 @@ static const char *TAG = "scope_controls";
 #define KEY_BORESIGHT "bore"
 #define KEY_DECLUTTER "declut"
 #define KEY_BORESIGHT_DEFAULT "bore_def"
+#define KEY_PLAN_VIEW "plan"
 
 #define CONTROLS_POLL_MS 10
 #define BATTERY_PERIOD_MS 1000
@@ -46,6 +47,7 @@ static void settings_load(scope_settings_t *settings) {
     settings->brightness_index = SCOPE_BRIGHTNESS_LEVELS - 1;
     settings->boresight_decideg = default_boresight_decideg();
     settings->declutter = false;
+    settings->plan_view = false;
     settings->calibrating = false;
 
 #if !CONFIG_AIRSOFT_CONTROLS
@@ -73,6 +75,9 @@ static void settings_load(scope_settings_t *settings) {
     if (nvs_get_u8(handle, KEY_DECLUTTER, &u8) == ESP_OK) {
         settings->declutter = u8 != 0;
     }
+    if (nvs_get_u8(handle, KEY_PLAN_VIEW, &u8) == ESP_OK) {
+        settings->plan_view = u8 != 0;
+    }
     nvs_close(handle);
     scope_settings_sanitize(settings);
 }
@@ -88,6 +93,7 @@ static void settings_save(const scope_settings_t *settings) {
             err = nvs_set_i16(handle, KEY_BORESIGHT_DEFAULT, default_boresight_decideg());
         }
         if (err == ESP_OK) err = nvs_set_u8(handle, KEY_DECLUTTER, settings->declutter ? 1 : 0);
+        if (err == ESP_OK) err = nvs_set_u8(handle, KEY_PLAN_VIEW, settings->plan_view ? 1 : 0);
         if (err == ESP_OK) err = nvs_commit(handle);
         nvs_close(handle);
     }

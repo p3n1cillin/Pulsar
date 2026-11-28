@@ -36,6 +36,10 @@ idf.py -p COM7 flash monitor
 | Min range | 120 cm | suppress muzzle-adjacent clutter |
 | Camera mirror / flip | on / on | match the camera orientation in the housing |
 | Radar link timeout | 1000 ms | **NO RADAR** banner when the LD2450 goes silent |
+| Scope height | 150 cm | ground reference for true-position silhouettes |
+| Confirm hits / memory | 2 / 6000 ms | ghost suppression; last-known position hold |
+| LD2450 setup | on | firmware log, multi-target, Bluetooth off (once, NVS-guarded) |
+| Display SPI / frame period | 40 MHz / 66 ms | ~15 fps camera view |
 | Housing buttons | GPIO 21 / 47 | brightness, declutter, boresight calibration (NVS) |
 | Battery monitor | off | GPIO 3 ADC through a 100k/100k divider |
 
@@ -61,12 +65,12 @@ microSD pins (38/39/40) — do not insert a card.
 ```text
 main/
   main.c                  Boot, mode selection, render loop, radar watchdog
-  ld2450.c / _parser.c    LD2450 UART reader + pure frame parser
+  ld2450.c / _parser.c    LD2450 UART + boot config; pure frame/ACK parser
   camera_motion.c         Grid motion detector -> bearing-only detections
   camera_model.h          Shared pinhole model (bearing <-> pixel)
   target_tracker.c        Radar/camera fusion into persistent tracks
-  radar_overlay.c         Track -> screen projection, declutter
-  overlay_draw.c          Contact markers, 3x5 font, status HUD
+  radar_overlay.c         Track -> silhouette at true image position, declutter
+  overlay_draw.c          Silhouettes, labels, plan view, 3x5 font, HUD
   scope_controls.c        Buttons, NVS settings, battery ADC
   scope_controls_logic.c  Control state machine (host-tested)
   button_input.c          Debounce + long press (host-tested)

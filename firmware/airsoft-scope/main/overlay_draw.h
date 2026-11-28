@@ -15,6 +15,8 @@ typedef struct {
     bool declutter;           // radar-backed contacts only
     bool battery_valid;
     uint8_t battery_percent;
+    uint8_t hidden_count;     // radar contacts the camera cannot see
+    bool plan_view;           // top-down view is showing
 } scope_hud_t;
 
 void overlay_draw_contacts(
@@ -23,6 +25,21 @@ void overlay_draw_contacts(
     int height,
     const airsoft_overlay_t *overlay,
     float max_range_m);
+
+// Range ticks down the left edge for the radar-only scope layout.
+void overlay_draw_range_scale(
+    uint16_t *framebuffer, int width, int height, float max_range_m);
+
+// Top-down plan view: operator at bottom centre, range arcs, radar and camera
+// fields of view, every track at its true x/y with a 1 s motion lead.
+void overlay_draw_plan(
+    uint16_t *framebuffer,
+    int width,
+    int height,
+    const airsoft_track_frame_t *tracks,
+    float max_range_m,
+    float radar_half_fov_deg,
+    float camera_hfov_deg);
 
 void overlay_draw_hud(
     uint16_t *framebuffer,

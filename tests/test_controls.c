@@ -109,6 +109,20 @@ static void test_brightness_and_declutter(void) {
               SCOPE_CHANGE_NONE);
 }
 
+static void test_plan_view_toggle(void) {
+    scope_settings_t s = {.brightness_index = 1};
+    uint8_t changes = scope_controls_handle(&s, SCOPE_BUTTON_ADJUST, BUTTON_EVENT_LONG, 0);
+    ASSERT_TRUE(s.plan_view);
+    ASSERT_TRUE(changes & SCOPE_CHANGE_PERSIST);
+    ASSERT_TRUE(!s.declutter);
+    // Calibration happens on the camera image, so it leaves the plan view.
+    scope_controls_handle(&s, SCOPE_BUTTON_MODE, BUTTON_EVENT_LONG, 0);
+    ASSERT_TRUE(s.calibrating && !s.plan_view);
+    // In calibration, a long ADJUST resets the offset instead of toggling views.
+    scope_controls_handle(&s, SCOPE_BUTTON_ADJUST, BUTTON_EVENT_LONG, 0);
+    ASSERT_TRUE(!s.plan_view);
+}
+
 static void test_boresight_calibration_flow(void) {
     scope_settings_t s = {.brightness_index = 2, .boresight_decideg = 0};
     scope_controls_handle(&s, SCOPE_BUTTON_MODE, BUTTON_EVENT_LONG, 20);
@@ -181,6 +195,7 @@ int main(void) {
     test_held_through_boot_is_suppressed();
     test_millisecond_wraparound();
     test_brightness_and_declutter();
+    test_plan_view_toggle();
     test_boresight_calibration_flow();
     test_settings_sanitize();
     test_battery_curve();

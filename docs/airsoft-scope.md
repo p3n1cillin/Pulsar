@@ -99,6 +99,14 @@ The operator faces the screen while the sensors face the field — mirror the ca
 horizontally so left/right matches intuitive shouldering. (The `Display rotation`
 menuconfig option sets the panel orientation for the housing.)
 
+### 4b. True-position silhouettes, last-known memory, plan view (done)
+Radar contacts are drawn as person-sized silhouettes at their real spot in the
+image (pinhole camera model + scope height), filled orange when the camera
+can't see them. A player who stops moving keeps a grey "last seen Ns" ghost
+for 6 s instead of vanishing. Button B (long) switches to a top-down plan view
+with range arcs and both sensors' fields of view. The LD2450 is put in
+multi-target mode with Bluetooth off at boot.
+
 ### 5. Game-safe UX (partly done)
 Done: four-step PWM brightness, declutter view, and a **NO RADAR** warning when
 the LD2450 link drops (silence never looks like "nobody there"). Still open: a

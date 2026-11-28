@@ -37,6 +37,50 @@ config AIRSOFT_LD2450_BAUD
     int "LD2450 UART baud rate"
     default 256000
 
+config AIRSOFT_LD2450_CONFIGURE
+    bool "Configure the LD2450 at boot"
+    depends on AIRSOFT_SCOPE_MODE_LIVE
+    default y
+    help
+        Talk to the module over its RX line at boot: log its firmware
+        version and apply the options below. If the module does not answer
+        (TX wire missing), it keeps streaming with its saved settings.
+
+config AIRSOFT_LD2450_MULTI_TARGET
+    bool "Track up to 3 targets (multi-target mode)"
+    depends on AIRSOFT_LD2450_CONFIGURE
+    default y
+    help
+        Single-target mode merges several players behind one wall into
+        one blip.
+
+config AIRSOFT_LD2450_BLUETOOTH_OFF
+    bool "Turn off the LD2450's Bluetooth"
+    depends on AIRSOFT_LD2450_CONFIGURE
+    default y
+    help
+        The module ships with Bluetooth advertising on, which any phone
+        nearby can see. Turning it off restarts the module once; a flag in
+        NVS stops it repeating on every boot.
+
+config AIRSOFT_LCD_SPI_MHZ
+    int "Display SPI clock (MHz)"
+    range 10 62
+    default 40
+    help
+        40 MHz sends a full frame in ~31 ms over short housing wiring. Drop
+        to 20 on long jumper wires if the image shows noise. The ST7789's
+        16 ns write cycle caps this at ~62 MHz; the SPI peripheral rounds
+        down to 80/n MHz (40, 26, 20, ...).
+
+config AIRSOFT_FRAME_PERIOD_MS
+    int "Camera render period (ms)"
+    range 40 250
+    default 66
+    help
+        Target frame period with the camera (66 ms = ~15 fps). The
+        radar-only view runs at 10 fps.
+
 config AIRSOFT_DISPLAY_WIDTH
     int "Display width (pixels)"
     default 320
@@ -73,6 +117,16 @@ config AIRSOFT_CAMERA_HFOV_DEG
     default 66
     help
         Used to map radar bearings onto the camera overlay. Calibrate in the field.
+
+config AIRSOFT_CAMERA_HEIGHT_CM
+    int "Scope height above the ground (cm)"
+    range 30 250
+    default 150
+    help
+        Height of the camera when the scope is in use (shouldered rifle is
+        about 150 cm standing, 100 cm kneeling). Radar contacts are drawn as
+        person-sized silhouettes at their true position in the image; this
+        sets where the ground line falls. Hold the scope level.
 
 config AIRSOFT_RADAR_HFOV_DEG
     int "Radar horizontal field of view (degrees)"
@@ -286,6 +340,25 @@ config AIRSOFT_TRACK_CAMERA_HOLD_MS
     int "Camera source hold time (ms)"
     range 100 2000
     default 400
+
+config AIRSOFT_TRACK_CONFIRM_HITS
+    int "Radar hits before showing a radar-only contact"
+    range 1 5
+    default 2
+    help
+        Wall reflections and multipath produce single-frame ghost targets.
+        Requiring two consecutive-ish hits suppresses most of them at the
+        cost of ~0.1 s extra latency. A camera confirmation also confirms.
+
+config AIRSOFT_TRACK_MEMORY_MS
+    int "Last-known position memory (ms)"
+    range 0 30000
+    default 6000
+    help
+        The LD2450 reports moving targets only, so a player who stops behind
+        cover drops out. Keep a fading "last seen Ns ago" marker at their
+        last position for this long after the track stops coasting. 0
+        disables it.
 
 config AIRSOFT_TRACK_COAST_MS
     int "Track prediction timeout (ms)"

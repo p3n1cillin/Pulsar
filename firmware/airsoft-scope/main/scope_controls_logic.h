@@ -8,6 +8,7 @@
 //     MODE   short  cycle display brightness
 //     MODE   long   enter boresight calibration
 //     ADJUST short  toggle declutter (radar-backed contacts only)
+//     ADJUST long   toggle camera overlay / top-down plan view
 //   Calibration mode (boresight line + offset shown on screen)
 //     MODE   short  nudge radar bearing left  (-0.5 deg)
 //     ADJUST short  nudge radar bearing right (+0.5 deg)
@@ -40,6 +41,7 @@ typedef struct {
     uint8_t brightness_index;    // 0 .. SCOPE_BRIGHTNESS_LEVELS-1
     int16_t boresight_decideg;   // radar-to-camera offset, tenths of a degree
     bool declutter;
+    bool plan_view;
     bool calibrating;
 } scope_settings_t;
 

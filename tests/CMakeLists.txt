@@ -48,3 +48,15 @@ pulsar_test(controls_tests
     ${FW_MAIN}/scope_controls_logic.c
     ${FW_MAIN}/battery_gauge.c
 )
+
+# Not a test: renders the operator display on the host for docs and review
+# (see tools/hud_preview.py).
+add_executable(hud_preview
+    hud_preview.c
+    ${FW_MAIN}/radar_overlay.c
+    ${FW_MAIN}/overlay_draw.c
+)
+target_include_directories(hud_preview PRIVATE stub ${FW_MAIN})
+if(NOT MSVC)
+    target_link_libraries(hud_preview PRIVATE m)
+endif()

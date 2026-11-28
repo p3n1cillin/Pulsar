@@ -155,17 +155,42 @@ static void start_camera_track(
     slot->camera_seen_us = now_us;
 }
 
+// Velocity time constant while a radar track is unobserved. A player who
+// stops behind cover drops out of the LD2450 (it reports movers only), so
+// the prediction should settle near where they stopped instead of drifting
+// on at walking pace.
+#define COAST_VELOCITY_TAU_S 0.5f
+// Start slowing the prediction after two missed LD2450 frames (~10 Hz).
+#define COAST_DECAY_DELAY_US 200000ULL
+
+static bool in_memory(const target_tracker_t *tracker, const target_tracker_slot_t *slot,
+                      uint64_t now_us) {
+    return slot->range_valid &&
+        elapsed_us(now_us, slot->last_seen_us) > (uint64_t)tracker->config.coast_ms * 1000ULL;
+}
+
 static void predict_tracks(target_tracker_t *tracker, uint64_t now_us) {
     const uint64_t coast_us = (uint64_t)tracker->config.coast_ms * 1000ULL;
+    const uint64_t memory_us = (uint64_t)tracker->config.memory_ms * 1000ULL;
     for (int i = 0; i < AIRSOFT_MAX_TRACKS; ++i) {
         target_tracker_slot_t *slot = &tracker->slots[i];
         if (!slot->active) continue;
-        if (elapsed_us(now_us, slot->last_seen_us) > coast_us) {
+        const uint64_t unseen_us = elapsed_us(now_us, slot->last_seen_us);
+        const uint64_t keep_us = coast_us + (slot->range_valid ? memory_us : 0);
+        if (unseen_us > keep_us) {
             memset(slot, 0, sizeof(*slot));
             continue;
         }
-
         const float dt = clamp_float(elapsed_seconds(now_us, slot->last_predict_us), 0.0f, 0.5f);
+        slot->last_predict_us = now_us;
+        if (unseen_us > coast_us) {
+            continue;  // memory: hold the last-known position still
+        }
+        if (slot->range_valid && unseen_us > COAST_DECAY_DELAY_US) {
+            const float decay = expf(-dt / COAST_VELOCITY_TAU_S);
+            slot->velocity_x_mps *= decay;
+            slot->velocity_y_mps *= decay;
+        }
         if (slot->range_valid) {
             slot->x_m += slot->velocity_x_mps * dt;
             slot->y_m += slot->velocity_y_mps * dt;
@@ -174,7 +199,6 @@ static void predict_tracks(target_tracker_t *tracker, uint64_t now_us) {
             slot->bearing_deg = normalize_angle(
                 slot->bearing_deg + slot->bearing_velocity_dps * dt);
         }
-        slot->last_predict_us = now_us;
     }
 }
 
@@ -211,7 +235,11 @@ static void apply_radar_observation(
     target_tracker_slot_t *slot,
     const radar_observation_t *observation,
     uint64_t now_us) {
-    if (!slot->range_valid) {
+    // Re-acquired after a long gap (e.g. from memory): snap to the new fix
+    // rather than inferring a huge velocity from the jump.
+    const bool stale = slot->radar_seen_us == 0 ||
+        elapsed_seconds(now_us, slot->radar_seen_us) > 1.0f;
+    if (!slot->range_valid || stale) {
         slot->x_m = observation->x_m;
         slot->y_m = observation->y_m;
         slot->velocity_x_mps = 0.0f;
@@ -400,9 +428,13 @@ static void make_snapshot(
     const uint64_t camera_hold_us = (uint64_t)tracker->config.camera_hold_ms * 1000ULL;
     const float coast_seconds = (float)tracker->config.coast_ms / 1000.0f;
 
+    const uint16_t radar_needed =
+        tracker->config.confirm_hits > 1 ? tracker->config.confirm_hits : 1;
     for (int i = 0; i < AIRSOFT_MAX_TRACKS && out->count < AIRSOFT_MAX_TRACKS; ++i) {
         const target_tracker_slot_t *slot = &tracker->slots[i];
-        const bool confirmed = slot->radar_hits > 0 || slot->camera_hits >= 2;
+        const bool confirmed = slot->radar_hits >= radar_needed ||
+            slot->camera_hits >= 2 ||
+            (slot->radar_hits > 0 && slot->camera_hits > 0);
         if (!slot->active || !confirmed) continue;
 
         airsoft_track_t *track = &out->tracks[out->count++];
@@ -413,12 +445,15 @@ static void make_snapshot(
         if (radar_fresh) track->source_flags |= AIRSOFT_TRACK_SOURCE_RADAR;
         if (camera_fresh) track->source_flags |= AIRSOFT_TRACK_SOURCE_CAMERA;
         if (!radar_fresh && !camera_fresh) {
-            track->source_flags = AIRSOFT_TRACK_SOURCE_PREDICTED;
+            track->source_flags = in_memory(tracker, slot, now_us)
+                ? AIRSOFT_TRACK_SOURCE_MEMORY
+                : AIRSOFT_TRACK_SOURCE_PREDICTED;
         }
 
         const float since_seen = elapsed_seconds(now_us, slot->last_seen_us);
         const float coast_factor = 1.0f - 0.7f * clamp_float(
             since_seen / coast_seconds, 0.0f, 1.0f);
+        track->unseen_ms = (uint32_t)(elapsed_us(now_us, slot->last_seen_us) / 1000ULL);
         track->id = slot->id;
         track->x_m = slot->x_m;
         track->y_m = slot->y_m;

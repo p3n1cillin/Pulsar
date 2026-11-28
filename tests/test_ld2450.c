@@ -197,6 +197,141 @@ static void test_junk_flood_cannot_overflow(void) {
     ASSERT_NEAR(last_frame.targets[0].y_m, 0.4f, 0.0001f);
 }
 
+static int ack_count;
+static uint16_t last_ack_cmd;
+static uint16_t last_ack_status;
+static uint8_t last_ack_payload[LD2450_ACK_MAX_PAYLOAD];
+static size_t last_ack_len;
+
+static void capture_ack(uint16_t cmd, uint16_t status, const uint8_t *payload, size_t len,
+                        void *context) {
+    (void)context;
+    ++ack_count;
+    last_ack_cmd = cmd;
+    last_ack_status = status;
+    last_ack_len = len;
+    memcpy(last_ack_payload, payload, len);
+}
+
+static size_t make_ack(uint8_t *out, uint16_t cmd, uint16_t status, const uint8_t *payload,
+                       size_t payload_len) {
+    static const uint8_t header[4] = {0xFD, 0xFC, 0xFB, 0xFA};
+    static const uint8_t footer[4] = {0x04, 0x03, 0x02, 0x01};
+    const uint16_t body = (uint16_t)(4 + payload_len);
+    const uint16_t word = (uint16_t)(cmd | 0x0100);
+    memcpy(out, header, 4);
+    out[4] = (uint8_t)(body & 0xFF);
+    out[5] = (uint8_t)(body >> 8);
+    out[6] = (uint8_t)(word & 0xFF);
+    out[7] = (uint8_t)(word >> 8);
+    out[8] = (uint8_t)(status & 0xFF);
+    out[9] = (uint8_t)(status >> 8);
+    if (payload_len) {
+        memcpy(out + 10, payload, payload_len);
+    }
+    memcpy(out + 10 + payload_len, footer, 4);
+    return 14 + payload_len;
+}
+
+static void test_command_builder_matches_protocol(void) {
+    uint8_t buf[32];
+    const uint8_t enable[2] = {0x01, 0x00};
+    size_t n = ld2450_build_command(LD2450_CMD_ENABLE_CONFIG, enable, 2, buf, sizeof(buf));
+    // Documented enable-config frame.
+    const uint8_t expected[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFF, 0x00,
+                                0x01, 0x00, 0x04, 0x03, 0x02, 0x01};
+    ASSERT_TRUE(n == sizeof(expected));
+    ASSERT_TRUE(memcmp(buf, expected, n) == 0);
+
+    n = ld2450_build_command(LD2450_CMD_MULTI_TARGET, NULL, 0, buf, sizeof(buf));
+    const uint8_t multi[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0x90, 0x00,
+                             0x04, 0x03, 0x02, 0x01};
+    ASSERT_TRUE(n == sizeof(multi));
+    ASSERT_TRUE(memcmp(buf, multi, n) == 0);
+
+    ASSERT_TRUE(ld2450_build_command(LD2450_CMD_BLUETOOTH, enable, 2, buf, 13) == 0);
+    ASSERT_TRUE(ld2450_build_command(LD2450_CMD_BLUETOOTH, NULL, 2, buf, sizeof(buf)) == 0);
+}
+
+static void test_acks_interleaved_with_target_frames(void) {
+    ld2450_parser_t parser;
+    ld2450_parser_init(&parser, capture_frame, NULL);
+    ld2450_parser_set_ack_callback(&parser, capture_ack);
+    callback_count = 0;
+    ack_count = 0;
+
+    uint8_t stream[160];
+    size_t n = 0;
+    const int32_t xs[3] = {500, 0, 0};
+    const int32_t ys[3] = {3000, 0, 0};
+    n += make_frame(stream + n, xs, ys);
+    const uint8_t enable_payload[4] = {0x01, 0x00, 0x40, 0x00};
+    n += make_ack(stream + n, LD2450_CMD_ENABLE_CONFIG, 0, enable_payload, 4);
+    stream[n++] = 0x13;  // line noise
+    // READ_FIRMWARE reply: type 0x0000, major 0x0102, minor 0x22062416
+    const uint8_t fw[8] = {0x00, 0x00, 0x02, 0x01, 0x16, 0x24, 0x06, 0x22};
+    n += make_ack(stream + n, LD2450_CMD_READ_FIRMWARE, 0, fw, sizeof(fw));
+    n += make_ack(stream + n, LD2450_CMD_END_CONFIG, 0, NULL, 0);  // shortest reply
+    n += make_frame(stream + n, xs, ys);
+
+    // Byte by byte: replies and frames split at every possible boundary.
+    for (size_t i = 0; i < n; ++i) {
+        ld2450_parser_feed(&parser, stream + i, 1);
+    }
+    ASSERT_TRUE(callback_count == 2);
+    ASSERT_TRUE(ack_count == 3);
+    ASSERT_TRUE(last_ack_cmd == LD2450_CMD_END_CONFIG);
+    ASSERT_TRUE(last_ack_status == 0);
+    ASSERT_TRUE(last_ack_len == 0);
+
+    // Firmware string from the documented layout.
+    char version[24];
+    ASSERT_TRUE(ld2450_format_firmware(fw, sizeof(fw), version, sizeof(version)));
+    ASSERT_TRUE(strcmp(version, "V1.02.22062416") == 0);
+    ASSERT_TRUE(!ld2450_format_firmware(fw, 4, version, sizeof(version)));
+    ASSERT_TRUE(!ld2450_format_firmware(fw, sizeof(fw), version, 8));
+}
+
+static void test_failed_ack_and_bogus_length(void) {
+    ld2450_parser_t parser;
+    ld2450_parser_init(&parser, capture_frame, NULL);
+    ld2450_parser_set_ack_callback(&parser, capture_ack);
+    ack_count = 0;
+    callback_count = 0;
+
+    uint8_t buf[64];
+    size_t n = make_ack(buf, LD2450_CMD_BLUETOOTH, 1, NULL, 0);
+    ld2450_parser_feed(&parser, buf, n);
+    ASSERT_TRUE(ack_count == 1 && last_ack_status == 1);
+
+    // A command header with an absurd length must not stall the parser.
+    const uint8_t bogus[6] = {0xFD, 0xFC, 0xFB, 0xFA, 0xFF, 0x7F};
+    ld2450_parser_feed(&parser, bogus, sizeof(bogus));
+    const int32_t xs[3] = {0, -800, 0};
+    const int32_t ys[3] = {0, 2000, 0};
+    n = make_frame(buf, xs, ys);
+    ld2450_parser_feed(&parser, buf, n);
+    ASSERT_TRUE(callback_count == 1);
+    ASSERT_NEAR(last_frame.targets[0].x_m, -0.8f, 0.001f);
+}
+
+static void test_speed_is_decoded(void) {
+    ld2450_parser_t parser;
+    ld2450_parser_init(&parser, capture_frame, NULL);
+    callback_count = 0;
+    uint8_t buf[32];
+    const int32_t xs[3] = {100, 0, 0};
+    const int32_t ys[3] = {2500, 0, 0};
+    make_frame(buf, xs, ys);
+    // -16 cm/s and +40 cm/s in sign-magnitude encoding.
+    const uint16_t speed = encode_mm(-16);
+    buf[4 + 4] = (uint8_t)(speed & 0xFF);
+    buf[4 + 5] = (uint8_t)(speed >> 8);
+    ld2450_parser_feed(&parser, buf, 30);
+    ASSERT_TRUE(callback_count == 1);
+    ASSERT_NEAR(last_frame.targets[0].speed_mps, -0.16f, 0.001f);
+}
+
 int main(void) {
     test_single_frame_decode_and_signs();
     test_all_empty_slots_still_reports();
@@ -204,6 +339,10 @@ int main(void) {
     test_split_feed_decodes_once();
     test_false_header_resyncs();
     test_junk_flood_cannot_overflow();
+    test_command_builder_matches_protocol();
+    test_acks_interleaved_with_target_frames();
+    test_failed_ack_and_bogus_length();
+    test_speed_is_decoded();
     puts("ld2450 parser tests passed");
     return EXIT_SUCCESS;
 }
